@@ -36,6 +36,8 @@ class PlayerViewModel @Inject constructor(
     val maxVolume = playerManager.maxVolume
     val playbackState = playerManager.playbackState
     val error = playerManager.error
+    val djEnabled: StateFlow<Boolean> = playerManager.djEnabled
+    val djStatus: StateFlow<String?> = playerManager.djStatus
 
     val favoriteIds: StateFlow<Set<Long>> = repository.favoriteIds
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
@@ -49,6 +51,10 @@ class PlayerViewModel @Inject constructor(
     fun previous() = playerManager.previous()
     fun seekTo(positionMs: Long) = playerManager.seekTo(positionMs)
     fun toggleShuffle() = playerManager.toggleShuffle()
+    fun toggleDj() {
+        val next = !playerManager.djEnabled.value
+        viewModelScope.launch { preferences.setDjEnabled(next) }
+    }
     fun cycleRepeat() = playerManager.cycleRepeat()
     fun setVolume(value: Int) = playerManager.setVolumeLevel(value)
 

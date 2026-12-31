@@ -207,13 +207,55 @@ fun FoldersScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "${scanning.filesProcessed} archivos procesados · ${scanning.errors} avisos",
+                            "${scanning.filesProcessed} de ${scanning.filesFound} archivos · " +
+                                "${scanning.added} nuevas · ${scanning.updated} actualizadas · " +
+                                "${scanning.unchanged} sin cambios",
                             color = glass.textSecondary,
                             style = MaterialTheme.typography.bodySmall
                         )
+                        if (scanning.filesFound > 0) {
+                            Spacer(Modifier.height(6.dp))
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = {
+                                    (scanning.filesProcessed.toFloat() / scanning.filesFound)
+                                        .coerceIn(0f, 1f)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = glass.accent,
+                                trackColor = glass.textSecondary.copy(alpha = 0.2f)
+                            )
+                        }
                     }
                     TextButton(onClick = viewModel::cancelScan) {
                         Text("Cancelar", color = glass.accent)
+                    }
+                }
+            } else if (scanState is ScanState.Completed) {
+                val done = scanState as ScanState.Completed
+                if (done.durationMs > 0 || done.cancelled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(glass.glassFill)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (done.cancelled) "Análisis cancelado" else "Análisis completado",
+                                color = glass.textPrimary,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                "${done.added} añadidas · ${done.updated} actualizadas · " +
+                                    "${done.removed} eliminadas · ${done.unchanged} sin cambios · " +
+                                    "${done.durationMs / 1000} s",
+                                color = glass.textSecondary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
                     }
                 }
             }

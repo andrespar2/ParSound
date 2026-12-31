@@ -6,6 +6,7 @@ import com.andrespar2.parsound.data.prefs.FolderConfig
 import com.andrespar2.parsound.data.prefs.ParSoundPreferences
 import com.andrespar2.parsound.data.repo.MusicRepository
 import com.andrespar2.parsound.player.PlayerManager
+import com.andrespar2.parsound.player.dj.DjEngine
 import com.andrespar2.parsound.scanner.ScanState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -18,7 +19,8 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val preferences: ParSoundPreferences,
     private val repository: MusicRepository,
-    private val playerManager: PlayerManager
+    private val playerManager: PlayerManager,
+    private val djEngine: DjEngine
 ) : ViewModel() {
     val themeMode = preferences.themeMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 2)
     val amoled = preferences.amoledBlack.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -30,6 +32,13 @@ class SettingsViewModel @Inject constructor(
     val performance = preferences.performanceMode.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val coverBackground = preferences.showCoverBackground.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val crossfadeMs = preferences.crossfadeMs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val djEnabled = preferences.djEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val djTransitionMs = preferences.djTransitionMs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 8000)
+    val djIntensity = preferences.djIntensity.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0.6f)
+    val djStyle = preferences.djStyle.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+    val djEffectsEnabled = preferences.djEffectsEnabled.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+    val djEffectFrequency = preferences.djEffectFrequency.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0.35f)
+    val djStatus = playerManager.djStatus
     val resumeSession = preferences.resumeSession.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val pauseOnDisconnect = preferences.pauseOnDisconnect.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
     val lastScan = repository.lastScan.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
@@ -48,6 +57,12 @@ class SettingsViewModel @Inject constructor(
     fun setPerformance(value: Boolean) = launch { preferences.setPerformanceMode(value) }
     fun setCoverBackground(value: Boolean) = launch { preferences.setShowCoverBackground(value) }
     fun setCrossfade(value: Int) = launch { preferences.setCrossfadeMs(value) }
+    fun setDjEnabled(value: Boolean) = launch { preferences.setDjEnabled(value) }
+    fun setDjTransitionMs(value: Int) = launch { preferences.setDjTransitionMs(value) }
+    fun setDjIntensity(value: Float) = launch { preferences.setDjIntensity(value) }
+    fun setDjStyle(value: Int) = launch { preferences.setDjStyle(value) }
+    fun setDjEffectsEnabled(value: Boolean) = launch { preferences.setDjEffectsEnabled(value) }
+    fun setDjEffectFrequency(value: Float) = launch { preferences.setDjEffectFrequency(value) }
     fun setResumeSession(value: Boolean) = launch { preferences.setResumeSession(value) }
     fun setPauseOnDisconnect(value: Boolean) = launch {
         preferences.setPauseOnDisconnect(value)
@@ -58,6 +73,7 @@ class SettingsViewModel @Inject constructor(
     fun cancelScan() = repository.cancelScan()
 
     fun clearHistory() = launch { repository.clearHistory() }
+    fun clearDjAnalysis() = launch { djEngine.clearAnalysis() }
 
     fun findEmbeddedLyrics(onResult: (Int) -> Unit) {
         viewModelScope.launch {

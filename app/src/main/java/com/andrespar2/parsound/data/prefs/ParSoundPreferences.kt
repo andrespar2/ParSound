@@ -52,6 +52,12 @@ class ParSoundPreferences @Inject constructor(
         val ANIMATIONS = booleanPreferencesKey("animations")
         val PERFORMANCE_MODE = booleanPreferencesKey("performance_mode")
         val CROSSFADE_MS = intPreferencesKey("crossfade_ms")
+        val DJ_ENABLED = booleanPreferencesKey("dj_enabled")
+        val DJ_TRANSITION_MS = intPreferencesKey("dj_transition_ms")
+        val DJ_INTENSITY = floatPreferencesKey("dj_intensity")
+        val DJ_STYLE = intPreferencesKey("dj_style")
+        val DJ_EFFECTS_ENABLED = booleanPreferencesKey("dj_effects_enabled")
+        val DJ_EFFECT_FREQUENCY = floatPreferencesKey("dj_effect_frequency")
         val RESUME_SESSION = booleanPreferencesKey("resume_session")
         val PAUSE_ON_DISCONNECT = booleanPreferencesKey("pause_on_disconnect")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
@@ -86,6 +92,12 @@ class ParSoundPreferences @Inject constructor(
     val animations: Flow<Boolean> = data.map { it[Keys.ANIMATIONS] ?: true }
     val performanceMode: Flow<Boolean> = data.map { it[Keys.PERFORMANCE_MODE] ?: false }
     val crossfadeMs: Flow<Int> = data.map { it[Keys.CROSSFADE_MS] ?: 0 }
+    val djEnabled: Flow<Boolean> = data.map { it[Keys.DJ_ENABLED] ?: false }
+    val djTransitionMs: Flow<Int> = data.map { it[Keys.DJ_TRANSITION_MS] ?: 8000 }
+    val djIntensity: Flow<Float> = data.map { it[Keys.DJ_INTENSITY] ?: 0.6f }
+    val djStyle: Flow<Int> = data.map { it[Keys.DJ_STYLE] ?: 0 }
+    val djEffectsEnabled: Flow<Boolean> = data.map { it[Keys.DJ_EFFECTS_ENABLED] ?: true }
+    val djEffectFrequency: Flow<Float> = data.map { it[Keys.DJ_EFFECT_FREQUENCY] ?: 0.35f }
     val resumeSession: Flow<Boolean> = data.map { it[Keys.RESUME_SESSION] ?: true }
     val pauseOnDisconnect: Flow<Boolean> = data.map { it[Keys.PAUSE_ON_DISCONNECT] ?: true }
     val playbackSpeed: Flow<Float> = data.map { it[Keys.PLAYBACK_SPEED] ?: 1f }
@@ -125,6 +137,12 @@ class ParSoundPreferences @Inject constructor(
     suspend fun setAnimations(value: Boolean) = edit { it[Keys.ANIMATIONS] = value }
     suspend fun setPerformanceMode(value: Boolean) = edit { it[Keys.PERFORMANCE_MODE] = value }
     suspend fun setCrossfadeMs(value: Int) = edit { it[Keys.CROSSFADE_MS] = value.coerceIn(0, 12_000) }
+    suspend fun setDjEnabled(value: Boolean) = edit { it[Keys.DJ_ENABLED] = value }
+    suspend fun setDjTransitionMs(value: Int) = edit { it[Keys.DJ_TRANSITION_MS] = value.coerceIn(2000, 16000) }
+    suspend fun setDjIntensity(value: Float) = edit { it[Keys.DJ_INTENSITY] = value.coerceIn(0f, 1f) }
+    suspend fun setDjStyle(value: Int) = edit { it[Keys.DJ_STYLE] = value.coerceIn(0, 1) }
+    suspend fun setDjEffectsEnabled(value: Boolean) = edit { it[Keys.DJ_EFFECTS_ENABLED] = value }
+    suspend fun setDjEffectFrequency(value: Float) = edit { it[Keys.DJ_EFFECT_FREQUENCY] = value.coerceIn(0f, 1f) }
     suspend fun setResumeSession(value: Boolean) = edit { it[Keys.RESUME_SESSION] = value }
     suspend fun setPauseOnDisconnect(value: Boolean) = edit { it[Keys.PAUSE_ON_DISCONNECT] = value }
     suspend fun setPlaybackSpeed(value: Float) = edit { it[Keys.PLAYBACK_SPEED] = value.coerceIn(0.5f, 2f) }

@@ -3,6 +3,7 @@ package com.andrespar2.parsound.player
 import android.content.Context
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.audiofx.Equalizer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -17,6 +18,8 @@ import androidx.media3.common.SimpleBasePlayer.MediaItemData
 import androidx.media3.common.SimpleBasePlayer.State
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.andrespar2.parsound.player.dj.DjEffectType
+import com.andrespar2.parsound.player.dj.DjTransitionPlan
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import kotlin.math.cos
@@ -70,6 +73,15 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
     private var playlistSwapPending = false
     private var swapPreviousItems: List<PlaylistEntry> = emptyList()
     private var swapPreviousIndex = 0
+    private var djMode = false
+    private var djPlan: DjTransitionPlan? = null
+    private var activeDjPlan: DjTransitionPlan? = null
+    private var pendingFadeMs = 0
+    private var pendingIncomingSpeed = 1f
+    private var outEq: Equalizer? = null
+    private var inEq: Equalizer? = null
+    /** Efecto procedural sintetizado que se dispara al comenzar un fundido del DJ. */
+    var onDjEffect: ((DjEffectType) -> Unit)? = null
 
     private val audioManager =
         appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -120,6 +132,7 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         override fun run() {
             if (released) return
             if (playWhenReadyState && !crossfading) {
+                maybeStartDjTransition()
                 maybeStartCrossfade()
                 invalidateState()
             }
@@ -211,6 +224,19 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
 
     fun crossfadeMillis(): Int = crossfadeMs
 
+    fun setDjMode(enabled: Boolean) {
+        djMode = enabled
+        if (!enabled) djPlan = null
+    }
+
+    fun setDjPlan(plan: DjTransitionPlan?) {
+        djPlan = plan
+    }
+
+    fun activeDjPlan(): DjTransitionPlan? = activeDjPlan
+
+    fun isCrossfading(): Boolean = crossfading
+
     private fun requestAudioFocus(): Boolean {
         if (hasAudioFocus) return true
         val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
@@ -295,6 +321,10 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         val currentId = items.getOrNull(currentIndex)?.mediaItem?.mediaId
         if (currentId != null && currentId == mediaItems[targetIndex].mediaId) return false
         if (crossfading) finishCrossfade()
+        djPlan = null
+        activeDjPlan = null
+        pendingIncomingSpeed = 1f
+        pendingFadeMs = crossfadeMs
         swapPreviousItems = items
         swapPreviousIndex = currentIndex
         items = mediaItems.map { entry(it) }
@@ -429,6 +459,10 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         incomingEngine = -1
         playlistSwapPending = false
         cancelFadeCallbacks()
+        releaseDjEq()
+        activeDjPlan = null
+        pendingIncomingSpeed = 1f
+        pendingFadeMs = crossfadeMs
         engines.forEach {
             it.pause()
             it.volume = 0f
@@ -444,6 +478,7 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         released = true
         handler.removeCallbacks(ticker)
         cancelFadeCallbacks()
+        releaseDjEq()
         abandonAudioFocus()
         engines.forEach {
             runCatching { it.release() }
@@ -468,16 +503,30 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
             currentIndex = 0
         } else {
             val base = preShuffleItems
-            if (base != null && base.size == items.size) {
-                val currentUid = currentItem?.uid
+            val currentUid = currentItem?.uid
+            val restoredIndex = base?.indexOfFirst { it.uid == currentUid } ?: -1
+            if (base != null && base.size == items.size && restoredIndex >= 0) {
                 items = base
-                currentIndex = items.indexOfFirst { it.uid == currentUid }.coerceAtLeast(0)
+                currentIndex = restoredIndex
             }
         }
         itemData = buildItemData(items)
         shuffleState = shuffleModeEnabled
         invalidateState()
         return Futures.immediateVoidFuture()
+    }
+
+    /**
+     * Sincroniza el estado de aleatorio sin reordenar la lista actual.
+     * PlayerManager ya entrega la cola en el orden definitivo al cambiar de
+     * cancion; reordenar aqui con un snapshot antiguo hacia sonar otra pista.
+     */
+    fun setShuffleStatePreservingOrder(enabled: Boolean) {
+        preShuffleItems = null
+        if (shuffleState != enabled) {
+            shuffleState = enabled
+            invalidateState()
+        }
     }
 
     override fun handleSetPlaybackParameters(playbackParameters: PlaybackParameters): ListenableFuture<*> {
@@ -500,10 +549,15 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         startPositionMs: Long
     ): ListenableFuture<*> {
         cancelFadeCallbacks()
+        releaseDjEq()
         crossfading = false
         incomingEngine = -1
         preShuffleItems = null
         playlistSwapPending = false
+        djPlan = null
+        activeDjPlan = null
+        pendingIncomingSpeed = 1f
+        pendingFadeMs = crossfadeMs
         items = entries(mediaItems)
         itemData = buildItemData(items)
         currentIndex = if (items.isEmpty()) 0 else startIndex.coerceIn(items.indices)
@@ -637,6 +691,7 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
     }
 
     private fun maybeStartCrossfade() {
+        if (djMode) return
         if (crossfadeMs <= 0 || crossfading || items.isEmpty() || !prepared) return
         val engine = currentEngine()
         if (engine.playbackState != Player.STATE_READY) return
@@ -650,6 +705,36 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         beginCrossfade(next)
     }
 
+    /** Arranca la transicion inteligente cuando el motor actual llega al punto de salida. */
+    private fun maybeStartDjTransition() {
+        if (!djMode) return
+        val plan = djPlan ?: return
+        if (crossfading || items.isEmpty() || !prepared) return
+        if (currentIndex != plan.fromIndex) return
+        val current = items.getOrNull(currentIndex)?.mediaItem ?: return
+        if (current.mediaId != plan.fromMediaId) return
+        val engine = currentEngine()
+        if (engine.playbackState != Player.STATE_READY) return
+        if (engine.currentPosition < plan.outgoingStartMs) return
+        val next = nextIndex()
+        if (next != plan.incomingIndex) return
+        val target = items.getOrNull(next)?.mediaItem ?: return
+        if (target.mediaId != plan.toMediaId) return
+        android.util.Log.i(
+            "ParSoundDj",
+            "Transicion -> ${plan.toMediaId} inicio=${plan.incomingStartMs}ms " +
+                "fade=${plan.fadeMs}ms tempo=${"%.4f".format(plan.incomingSpeed)} " +
+                "eq=${plan.eqDepth} efecto=${plan.effect} score=${"%.2f".format(plan.score)}"
+        )
+        beginCrossfade(
+            targetIndex = next,
+            startPositionMs = plan.incomingStartMs,
+            speedMultiplier = plan.incomingSpeed,
+            fadeMs = plan.fadeMs,
+            plan = plan
+        )
+    }
+
     private fun nextIndex(): Int {
         if (items.isEmpty()) return -1
         if (repeatModeState == Player.REPEAT_MODE_ONE) return currentIndex
@@ -658,16 +743,28 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         return -1
     }
 
-    private fun beginCrossfade(targetIndex: Int) {
+    private fun beginCrossfade(
+        targetIndex: Int,
+        startPositionMs: Long = 0L,
+        speedMultiplier: Float = 1f,
+        fadeMs: Int = crossfadeMs,
+        plan: DjTransitionPlan? = null
+    ) {
         if (crossfading || targetIndex !in items.indices) return
-        debug("begin target=$targetIndex from=$currentIndex fade=$crossfadeMs")
+        debug("begin target=$targetIndex from=$currentIndex fade=$fadeMs")
         val target = items[targetIndex].mediaItem
         val engine = engines[1 - activeEngine]
         pendingCrossfadeIndex = targetIndex
         incomingEngine = 1 - activeEngine
         crossfading = true
-        engine.setMediaItem(target, 0)
-        engine.playbackParameters = playbackParametersState
+        activeDjPlan = plan
+        pendingFadeMs = fadeMs.coerceAtLeast(400)
+        pendingIncomingSpeed = speedMultiplier.coerceIn(0.9f, 1.1f)
+        engine.setMediaItem(target, startPositionMs.coerceAtLeast(0L))
+        engine.playbackParameters = PlaybackParameters(
+            playbackParametersState.speed * pendingIncomingSpeed,
+            playbackParametersState.pitch
+        )
         engine.volume = 0f
         engine.prepare()
         engine.play()
@@ -694,7 +791,13 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         fadeOutIndex = activeEngine
         fadeInIndex = incomingIdx
         fadeStartTime = SystemClock.elapsedRealtime()
-        fadeDurationMs = crossfadeMs.toLong().coerceAtLeast(400L)
+        fadeDurationMs = pendingFadeMs.toLong().coerceAtLeast(400L)
+        val plan = activeDjPlan
+        val eqDepth = plan?.eqDepth ?: 0f
+        if (plan != null && plan.effect != DjEffectType.NONE) {
+            onDjEffect?.invoke(plan.effect)
+        }
+        if (eqDepth > 0f) attachDjEq()
         incoming.volume = 0f
         incoming.play()
         val step = object : Runnable {
@@ -704,8 +807,11 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
                 val t = (elapsed.toFloat() / fadeDurationMs).coerceIn(0f, 1f)
                 val old = engines[fadeOutIndex]
                 val next = engines[fadeInIndex]
-                old.volume = (volumeState * cos(t * Math.PI / 2)).toFloat().coerceIn(0f, 1f)
-                next.volume = (volumeState * sin(t * Math.PI / 2)).toFloat().coerceIn(0f, 1f)
+                val oldGain = cos(t * Math.PI / 2).toFloat()
+                val newGain = sin(t * Math.PI / 2).toFloat()
+                old.volume = (volumeState * oldGain).coerceIn(0f, 1f)
+                next.volume = (volumeState * newGain).coerceIn(0f, 1f)
+                if (eqDepth > 0f) applyDjEq(t, eqDepth)
                 if (t < 1f) {
                     handler.postDelayed(this, 16L)
                 } else {
@@ -725,6 +831,72 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         fadeInIndex = -1
     }
 
+    /**
+     * Ecualizacion progresiva del DJ: el motor saliente pierde graves y el
+     * entrante los recupera poco a poco (intercambio de graves) para evitar
+     * que dos partes intensas se solapen sin control.
+     */
+    private fun attachDjEq() {
+        releaseDjEq()
+        runCatching {
+            val outSession = engines[fadeOutIndex].audioSessionId
+            val inSession = engines[fadeInIndex].audioSessionId
+            if (outSession != 0 && outSession != inSession) {
+                outEq = Equalizer(0, outSession).also { it.enabled = true }
+            }
+            if (inSession != 0) {
+                inEq = Equalizer(0, inSession).also { it.enabled = true }
+            }
+        }.onFailure {
+            android.util.Log.w("ParSoundDj", "EQ de transicion no disponible", it)
+            releaseDjEq()
+        }
+    }
+
+    private fun applyDjEq(t: Float, depth: Float) {
+        val bassMax = 1100
+        val highMax = 300
+        val fadeOutBass = (bassMax * depth * t * t).toInt()
+        val fadeOutHigh = (highMax * depth * t).toInt()
+        setEqCut(outEq, fadeOutBass, fadeOutHigh)
+        val incomingBass = (bassMax * depth * (1f - t).coerceAtLeast(0f)).toInt()
+        val incomingHigh = (highMax * depth * (1f - t) * 0.4f).toInt()
+        setEqCut(inEq, incomingBass, incomingHigh)
+    }
+
+    private fun setEqCut(eq: Equalizer?, bassCutMb: Int, highCutMb: Int) {
+        val effect = eq ?: return
+        runCatching {
+            val count = effect.numberOfBands.toInt()
+            val range = effect.bandLevelRange
+            val min = range[0].toInt()
+            val max = range[1].toInt()
+            for (index in 0 until count) {
+                val band = index.toShort()
+                val freqHz = effect.getCenterFreq(band) / 1000
+                val target = when {
+                    freqHz < 250 -> -bassCutMb
+                    freqHz > 4000 -> -highCutMb
+                    else -> 0
+                }
+                effect.setBandLevel(band, target.coerceIn(min, max).toShort())
+            }
+        }
+    }
+
+    private fun releaseDjEq() {
+        runCatching {
+            outEq?.enabled = false
+            outEq?.release()
+        }
+        runCatching {
+            inEq?.enabled = false
+            inEq?.release()
+        }
+        outEq = null
+        inEq = null
+    }
+
     private fun debug(message: String) {
         if (com.andrespar2.parsound.BuildConfig.DEBUG) {
             android.util.Log.i("ParSoundXFade", message)
@@ -736,17 +908,23 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         debug("finish active=$incomingEngine index=$currentIndex")
         val incomingIdx = incomingEngine
         cancelFadeCallbacks()
+        releaseDjEq()
         val old = engines[activeEngine]
         old.pause()
         old.volume = 0f
         if (incomingIdx in engines.indices) {
             activeEngine = incomingIdx
+            // Se restaura la velocidad/tono del usuario tras la sincronizacion DJ.
+            engines[activeEngine].playbackParameters = playbackParametersState
             engines[activeEngine].volume = volumeState
             if (playWhenReadyState) engines[activeEngine].play()
         }
         incomingEngine = -1
         crossfading = false
         playlistSwapPending = false
+        activeDjPlan = null
+        pendingIncomingSpeed = 1f
+        pendingFadeMs = crossfadeMs
         prepared = true
         stateListener?.invoke()
         invalidateState()
@@ -755,9 +933,11 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
     private fun cancelCrossfadeKeepActive() {
         val incomingIdx = incomingEngine
         cancelFadeCallbacks()
+        releaseDjEq()
         if (incomingIdx in engines.indices) {
             engines[incomingIdx].pause()
             engines[incomingIdx].volume = 0f
+            engines[incomingIdx].playbackParameters = playbackParametersState
         }
         if (playlistSwapPending && swapPreviousItems.isNotEmpty()) {
             items = swapPreviousItems
@@ -767,6 +947,10 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
         }
         incomingEngine = -1
         crossfading = false
+        activeDjPlan = null
+        pendingIncomingSpeed = 1f
+        pendingFadeMs = crossfadeMs
+        currentEngine().playbackParameters = playbackParametersState
         currentEngine().volume = volumeState
         invalidateState()
     }
@@ -798,7 +982,7 @@ class CrossfadePlayer(context: Context) : SimpleBasePlayer(Looper.getMainLooper(
             finishCrossfade()
             pendingCrossfadeIndex = index
             currentIndex = index
-            beginCrossfade(index)
+            beginCrossfade(index, fadeMs = fadeMs)
             return
         }
         cancelCrossfadeKeepActive()

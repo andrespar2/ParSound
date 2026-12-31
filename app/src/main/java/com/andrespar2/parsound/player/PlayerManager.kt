@@ -20,6 +20,10 @@ import com.andrespar2.parsound.data.local.SongEntity
 import com.andrespar2.parsound.data.lyrics.LyricsExtractor
 import com.andrespar2.parsound.data.prefs.ParSoundPreferences
 import com.andrespar2.parsound.data.repo.MusicRepository
+import com.andrespar2.parsound.player.dj.DjEffectPlayer
+import com.andrespar2.parsound.player.dj.DjEngine
+import com.andrespar2.parsound.player.dj.DjSettings
+import com.andrespar2.parsound.player.dj.DjTransitionPlan
 import com.andrespar2.parsound.service.PlaybackService
 import com.andrespar2.parsound.widget.ParSoundWidget
 import com.andrespar2.parsound.widget.WidgetSnapshot
@@ -49,6 +53,8 @@ class PlayerManager @Inject constructor(
     private val repository: MusicRepository,
     private val preferences: ParSoundPreferences,
     private val equalizer: EqualizerController,
+    private val djEngine: DjEngine,
+    private val djEffectPlayer: DjEffectPlayer,
     val player: CrossfadePlayer
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -96,6 +102,12 @@ class PlayerManager @Inject constructor(
     val volumeLevel: StateFlow<Int> = _volumeLevel.asStateFlow()
     val maxVolume: Int get() = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
 
+    private val _djStatus = MutableStateFlow<String?>(null)
+    /** Estado legible del DJ (BPM/clave/energia) para mostrar en la interfaz. */
+    val djStatus: StateFlow<String?> = _djStatus.asStateFlow()
+    private val _djEnabled = MutableStateFlow(false)
+    val djEnabled: StateFlow<Boolean> = _djEnabled.asStateFlow()
+
     private var songsById: Map<Long, SongEntity> = emptyMap()
     private var lastHistorySongId = -1L
     private var lastPersistAt = 0L
@@ -111,6 +123,11 @@ class PlayerManager @Inject constructor(
     private var persistedQueue: List<String> = emptyList()
     private var persistedIndex = 0
     private var paletteJob: Job? = null
+    private var djSettings = DjSettings()
+    private var djPlanJob: Job? = null
+    private var djLastOptimizedSongId = -1L
+    private var djReordering = false
+    private var wasCrossfading = false
     private var mediaController: MediaController? = null
     private var mediaControllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
 
@@ -147,6 +164,38 @@ class PlayerManager @Inject constructor(
                 val parameters = PlaybackParameters(speed, pitch)
                 if (parameters != player.playbackParameters) player.playbackParameters = parameters
             }
+        }
+
+        scope.launch {
+            preferences.djEnabled.collect { value -> updateDjSettings { it.copy(enabled = value) } }
+        }
+        scope.launch {
+            preferences.djTransitionMs.collect { value ->
+                updateDjSettings { it.copy(transitionMs = value) }
+            }
+        }
+        scope.launch {
+            preferences.djIntensity.collect { value ->
+                updateDjSettings { it.copy(intensity = value) }
+            }
+        }
+        scope.launch {
+            preferences.djStyle.collect { value ->
+                updateDjSettings { it.copy(energetic = value == 1) }
+            }
+        }
+        scope.launch {
+            preferences.djEffectsEnabled.collect { value ->
+                updateDjSettings { it.copy(effectsEnabled = value) }
+            }
+        }
+        scope.launch {
+            preferences.djEffectFrequency.collect { value ->
+                updateDjSettings { it.copy(effectFrequency = value) }
+            }
+        }
+        player.onDjEffect = { effect ->
+            djEffectPlayer.play(effect, djSettings.intensity, 0.55f)
         }
 
         player.addListener(object : Player.Listener {
@@ -186,6 +235,12 @@ class PlayerManager @Inject constructor(
         _isPlaying.value = player.isPlaying
         if (lastObservedPlaying && !player.isPlaying) persistSessionAsync()
         lastObservedPlaying = player.isPlaying
+        val crossfadingNow = player.isCrossfading()
+        if (wasCrossfading && !crossfadingNow && djSettings.enabled) {
+            djLastOptimizedSongId = -1L
+            scheduleDjRefresh(reorder = true)
+        }
+        wasCrossfading = crossfadingNow
         _playbackState.value = player.playbackState
         _repeatMode.value = player.repeatMode
         _shuffle.value = player.shuffleModeEnabled
@@ -221,6 +276,7 @@ class PlayerManager @Inject constructor(
         }
         if (synced.map { it.id } != _queue.value.map { it.id }) {
             _queue.value = synced
+            if (djSettings.enabled && !djReordering) scheduleDjRefresh(reorder = false)
         }
     }
 
@@ -247,6 +303,8 @@ class PlayerManager @Inject constructor(
             updateWidget(force = true)
         }
         lastHistorySongId = -1L
+        djLastOptimizedSongId = -1L
+        scheduleDjRefresh(reorder = true)
         loadEmbeddedLyricsIfNeeded(song)
     }
 
@@ -356,6 +414,203 @@ class PlayerManager @Inject constructor(
         ParSoundWidget.updateAll(context)
     }
 
+    // ---------------------------------------------------------------------
+    // DJ virtual
+    // ---------------------------------------------------------------------
+
+    private fun updateDjSettings(transform: (DjSettings) -> DjSettings) {
+        val previous = djSettings
+        val updated = transform(previous)
+        if (updated == previous) return
+        djSettings = updated
+        _djEnabled.value = updated.enabled
+        player.setDjMode(updated.enabled)
+        if (!updated.enabled) {
+            djPlanJob?.cancel()
+            djPlanJob = null
+            player.setDjPlan(null)
+            djEffectPlayer.stop()
+            _djStatus.value = null
+            djLastOptimizedSongId = -1L
+        } else {
+            if (previous.enabled != updated.enabled) djLastOptimizedSongId = -1L
+            scheduleDjRefresh(reorder = previous.enabled != updated.enabled)
+        }
+    }
+
+    private fun scheduleDjRefresh(reorder: Boolean = false) {
+        if (!djSettings.enabled) return
+        djPlanJob?.cancel()
+        djPlanJob = scope.launch {
+            delay(150)
+            runCatching { refreshDjPlanNow(reorder) }.onFailure {
+                if (it !is kotlinx.coroutines.CancellationException) {
+                    android.util.Log.w("ParSoundDj", "No se pudo preparar la transicion", it)
+                }
+            }
+        }
+    }
+
+    private fun songAtQueueIndex(index: Int): SongEntity? {
+        if (index !in 0 until player.mediaItemCount) return null
+        val id = player.getMediaItemAt(index).mediaId.toLongOrNull() ?: return null
+        return songsById[id]
+    }
+
+    private fun djNextIndex(currentIndex: Int, total: Int): Int = when {
+        total < 2 -> -1
+        player.repeatMode == Player.REPEAT_MODE_ONE -> -1
+        currentIndex + 1 < total -> currentIndex + 1
+        player.repeatMode == Player.REPEAT_MODE_ALL -> 0
+        else -> -1
+    }
+
+    private fun upcomingDjIndices(currentIndex: Int, total: Int, limit: Int): List<Int> {
+        if (total < 2 || player.repeatMode == Player.REPEAT_MODE_ONE) return emptyList()
+        val result = ArrayList<Int>(limit)
+        var index = currentIndex
+        repeat(limit) {
+            index = when {
+                index + 1 < total -> index + 1
+                player.repeatMode == Player.REPEAT_MODE_ALL -> 0
+                else -> return result
+            }
+            if (index == currentIndex || index in result) return result
+            result.add(index)
+        }
+        return result
+    }
+
+    private suspend fun refreshDjPlanNow(allowReorder: Boolean) {
+        if (!djSettings.enabled) return
+        val total = player.mediaItemCount
+        val currentIndex = player.currentMediaItemIndex
+        val currentSong = songAtQueueIndex(currentIndex) ?: return
+        val nextIndex = djNextIndex(currentIndex, total)
+        if (nextIndex < 0) {
+            player.setDjPlan(null)
+            return
+        }
+        val nextSong = songAtQueueIndex(nextIndex) ?: return
+
+        // Plan de respaldo inmediato con lo que ya este analizado en Room.
+        val cachedCurrent = djEngine.analysisFor(currentSong.id)
+        val cachedNext = djEngine.analysisFor(nextSong.id)
+        player.setDjPlan(
+            djEngine.buildPlan(
+                fromIndex = currentIndex,
+                incomingIndex = nextIndex,
+                fromSong = currentSong,
+                toSong = nextSong,
+                a = cachedCurrent,
+                b = cachedNext,
+                settings = djSettings
+            )
+        )
+
+        // Analisis incremental: solo se decodifica lo que no este en la cache.
+        val currentAnalysis = djEngine.getOrAnalyze(currentSong)
+        if (!djSettings.enabled) return
+        if (player.currentMediaItem?.mediaId != currentSong.id.toString()) return
+
+        val candidateIndices = upcomingDjIndices(currentIndex, total, MAX_DJ_CANDIDATES)
+        val analyses = HashMap<Long, com.andrespar2.parsound.data.local.SongAnalysisEntity?>()
+        analyses[currentSong.id] = currentAnalysis
+        for (index in candidateIndices) {
+            val song = songAtQueueIndex(index) ?: continue
+            if (!analyses.containsKey(song.id)) {
+                analyses[song.id] = djEngine.getOrAnalyze(song)
+            }
+            if (!djSettings.enabled) return
+        }
+        if (player.currentMediaItem?.mediaId != currentSong.id.toString()) return
+
+        // Seleccion inteligente de la siguiente cancion (una vez por pista).
+        if (allowReorder && !player.isCrossfading() && currentAnalysis != null &&
+            currentAnalysis.validBpm > 0f && candidateIndices.size >= 2 &&
+            djLastOptimizedSongId != currentSong.id
+        ) {
+            djLastOptimizedSongId = currentSong.id
+            val candidates = candidateIndices.map { index ->
+                val song = songAtQueueIndex(index)
+                DjEngine.Candidate(index, song?.let { analyses[it.id] })
+            }
+            val betterIndex = djEngine.pickBetterCandidate(
+                currentIndex = currentIndex,
+                currentBpm = currentAnalysis.validBpm,
+                currentCamelot = currentAnalysis.camelot,
+                currentEnergy = currentAnalysis.energy,
+                currentDurationMs = currentSong.durationMs,
+                candidates = candidates,
+                settings = djSettings
+            )
+            if (betterIndex != null && betterIndex > currentIndex + 1 &&
+                betterIndex < player.mediaItemCount
+            ) {
+                android.util.Log.i(
+                    "ParSoundDj",
+                    "Seleccion inteligente: adelanta indice $betterIndex tras $currentIndex"
+                )
+                djReordering = true
+                try {
+                    player.moveMediaItem(betterIndex, currentIndex + 1)
+                    syncQueue()
+                } finally {
+                    djReordering = false
+                }
+            }
+        }
+
+        val finalNextIndex = djNextIndex(currentIndex, player.mediaItemCount)
+        if (finalNextIndex < 0) {
+            player.setDjPlan(null)
+            return
+        }
+        val finalNextSong = songAtQueueIndex(finalNextIndex) ?: return
+        val nextAnalysis = analyses[finalNextSong.id] ?: djEngine.analysisFor(finalNextSong.id)
+        val plan = djEngine.buildPlan(
+            fromIndex = currentIndex,
+            incomingIndex = finalNextIndex,
+            fromSong = currentSong,
+            toSong = finalNextSong,
+            a = currentAnalysis,
+            b = nextAnalysis,
+            settings = djSettings
+        )
+        player.setDjPlan(plan)
+        updateDjStatus(currentAnalysis, nextAnalysis, plan)
+        android.util.Log.i(
+            "ParSoundDj",
+            "Plan ${currentSong.title} -> ${finalNextSong.title}: " +
+                "salida=${plan.outgoingStartMs}ms entrada=${plan.incomingStartMs}ms " +
+                "fade=${plan.fadeMs}ms tempo=${"%.4f".format(plan.incomingSpeed)} " +
+                "eq=${"%.2f".format(plan.eqDepth)} efecto=${plan.effect} score=${"%.2f".format(plan.score)}"
+        )
+    }
+
+    private fun updateDjStatus(
+        current: com.andrespar2.parsound.data.local.SongAnalysisEntity?,
+        next: com.andrespar2.parsound.data.local.SongAnalysisEntity?,
+        plan: DjTransitionPlan?
+    ) {
+        if (current == null || current.validBpm <= 0f) {
+            _djStatus.value = "Analizando pista…"
+            return
+        }
+        val partA = "${"%.0f".format(current.validBpm)} BPM · ${current.camelot} · E ${(current.energy * 100).toInt()}%"
+        val partB = if (next != null && next.validBpm > 0f) {
+            " → ${"%.0f".format(next.validBpm)} BPM · ${next.camelot}"
+        } else ""
+        val mix = if (plan != null) " · mezcla ${(plan.score * 100).toInt()}%" else ""
+        _djStatus.value = partA + partB + mix
+    }
+
+    private fun songForQueueChange() {
+        if (!djSettings.enabled) return
+        djLastOptimizedSongId = -1L
+        scheduleDjRefresh(reorder = true)
+    }
+
     fun setQueue(
         songs: List<SongEntity>,
         startIndex: Int = 0,
@@ -387,14 +642,12 @@ class PlayerManager @Inject constructor(
             ensureService()
             syncFromPlayer()
             persistSessionAsync()
+            songForQueueChange()
             return
         }
-        _queue.value = songs
-        player.setMediaItems(items, index, 0L)
-        if (shuffleOrder) {
-            if (player.shuffleModeEnabled) player.shuffleModeEnabled = false
-            if (shufflePreference) player.shuffleModeEnabled = true
-        }
+        _queue.value = orderedSongs
+        player.setMediaItems(items, orderedIndex, 0L)
+        player.setShuffleStatePreservingOrder(shufflePreference)
         if (autoPlay) {
             ensureService()
             player.play()
@@ -403,12 +656,43 @@ class PlayerManager @Inject constructor(
         }
         syncFromPlayer()
         persistSessionAsync()
+        songForQueueChange()
     }
 
     fun playSong(song: SongEntity, list: List<SongEntity>) {
+        if (list.isEmpty()) return
         _error.value = null
-        val index = list.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
+        val index = list.indexOfFirst { it.id == song.id }
+            .takeIf { it >= 0 } ?: 0
         setQueue(list, index, autoPlay = true)
+    }
+
+    /** Reproduce toda una lista. Con aleatorio activo, la primera pista tambien es aleatoria. */
+    fun playAll(list: List<SongEntity>) {
+        if (list.isEmpty()) return
+        val startIndex = if (shufflePreference && list.size > 1) {
+            val currentId = _currentSong.value?.id
+            val candidates = list.indices.filter { list[it].id != currentId }
+            val pool = if (candidates.isNotEmpty()) candidates else list.indices.toList()
+            pool.random()
+        } else {
+            0
+        }
+        setQueue(list, startIndex, autoPlay = true)
+    }
+
+    /** Activa el aleatorio (si hace falta) y empieza por una cancion aleatoria. */
+    fun shuffleAll(list: List<SongEntity>) {
+        if (list.isEmpty()) return
+        if (!shufflePreference) setShufflePreference(true)
+        playAll(list)
+    }
+
+    private fun setShufflePreference(enabled: Boolean) {
+        shufflePreference = enabled
+        if (player.shuffleModeEnabled != enabled) player.shuffleModeEnabled = enabled
+        _shuffle.value = enabled
+        scope.launch { preferences.setShuffle(enabled) }
     }
 
     fun play() {
@@ -458,6 +742,7 @@ class PlayerManager @Inject constructor(
         player.addMediaItem(song.toMediaItem())
         _queue.value = _queue.value + song
         persistSessionAsync()
+        scheduleDjRefresh(reorder = false)
     }
 
     fun playNext(song: SongEntity) {
@@ -466,6 +751,7 @@ class PlayerManager @Inject constructor(
         player.addMediaItem(index, song.toMediaItem())
         syncQueue()
         persistSessionAsync()
+        scheduleDjRefresh(reorder = false)
     }
 
     fun moveQueueItem(from: Int, to: Int) {
@@ -473,6 +759,7 @@ class PlayerManager @Inject constructor(
             player.moveMediaItem(from, to)
             syncQueue()
             persistSessionAsync()
+            scheduleDjRefresh(reorder = false)
         }
     }
 
@@ -481,6 +768,7 @@ class PlayerManager @Inject constructor(
             player.removeMediaItem(index)
             syncQueue()
             persistSessionAsync()
+            scheduleDjRefresh(reorder = false)
         }
     }
 
@@ -498,6 +786,12 @@ class PlayerManager @Inject constructor(
         lastHistorySongId = -1L
         persistedQueue = emptyList()
         persistedIndex = 0
+        djPlanJob?.cancel()
+        djPlanJob = null
+        djLastOptimizedSongId = -1L
+        player.setDjPlan(null)
+        djEffectPlayer.stop()
+        _djStatus.value = null
         scope.launch {
             preferences.clearSession()
             clearingQueue = false
@@ -507,9 +801,7 @@ class PlayerManager @Inject constructor(
 
     fun toggleShuffle() {
         val enabled = !player.shuffleModeEnabled
-        player.shuffleModeEnabled = enabled
-        _shuffle.value = enabled
-        scope.launch { preferences.setShuffle(enabled) }
+        setShufflePreference(enabled)
     }
 
     fun cycleRepeat() {
@@ -725,3 +1017,5 @@ class PlayerManager @Inject constructor(
 
     fun audioSessionId(): Int = player.currentAudioSessionId()
 }
+
+private const val MAX_DJ_CANDIDATES = 3

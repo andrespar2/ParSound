@@ -75,13 +75,11 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun playAll(list: List<SongEntity>) {
-        if (list.isNotEmpty()) playerManager.setQueue(list, 0, autoPlay = true)
+        playerManager.playAll(list)
     }
 
     fun shuffleAll(list: List<SongEntity>) {
-        if (list.isEmpty()) return
-        if (!playerManager.shuffle.value) playerManager.toggleShuffle()
-        playerManager.setQueue(list, 0, autoPlay = true)
+        playerManager.shuffleAll(list)
     }
 
     fun toggleFavorite(song: SongEntity) {

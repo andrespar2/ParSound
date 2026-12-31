@@ -36,13 +36,11 @@ class PlaylistDetailViewModel @Inject constructor(
     fun play(song: SongEntity) = playerManager.playSong(song, songs.value)
 
     fun playAll() {
-        if (songs.value.isNotEmpty()) playerManager.setQueue(songs.value, 0, autoPlay = true)
+        playerManager.playAll(songs.value)
     }
 
     fun shuffleAll() {
-        if (songs.value.isEmpty()) return
-        if (!playerManager.shuffle.value) playerManager.toggleShuffle()
-        playerManager.setQueue(songs.value, 0, autoPlay = true)
+        playerManager.shuffleAll(songs.value)
     }
 
     fun toggleFavorite(song: SongEntity) {

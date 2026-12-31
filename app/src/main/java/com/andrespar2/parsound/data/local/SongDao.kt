@@ -98,6 +98,12 @@ interface SongDao {
     @Query("UPDATE songs SET uri = :uri WHERE id = :id")
     suspend fun updateUri(id: Long, uri: String)
 
+    @Query("UPDATE songs SET artworkUri = REPLACE(artworkUri, :oldPrefix, :newPrefix) WHERE artworkUri LIKE :oldPrefix || '%'")
+    suspend fun migrateArtworkPath(oldPrefix: String, newPrefix: String)
+
+    @Query("UPDATE songs SET artworkUri = :artworkUri WHERE id = :id")
+    suspend fun updateArtwork(id: Long, artworkUri: String?)
+
     @Query("DELETE FROM playlist_songs WHERE songId NOT IN (SELECT id FROM songs)")
     suspend fun prunePlaylistSongs()
 

@@ -46,10 +46,12 @@ import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subject
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -78,6 +80,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.andrespar2.parsound.BuildConfig
 import com.andrespar2.parsound.data.prefs.ThemeMode
+import com.andrespar2.parsound.scanner.ScanState
 import com.andrespar2.parsound.ui.components.AmbientBackground
 import com.andrespar2.parsound.ui.components.GlassCard
 import com.andrespar2.parsound.ui.components.ParSoundTopBar
@@ -107,6 +110,14 @@ fun SettingsScreen(
     val performance by viewModel.performance.collectAsState()
     val coverBackground by viewModel.coverBackground.collectAsState()
     val crossfade by viewModel.crossfadeMs.collectAsState()
+    val djEnabled by viewModel.djEnabled.collectAsState()
+    val djTransitionMs by viewModel.djTransitionMs.collectAsState()
+    val djIntensity by viewModel.djIntensity.collectAsState()
+    val djStyle by viewModel.djStyle.collectAsState()
+    val djEffectsEnabled by viewModel.djEffectsEnabled.collectAsState()
+    val djEffectFrequency by viewModel.djEffectFrequency.collectAsState()
+    val djStatus by viewModel.djStatus.collectAsState()
+    val scanState by viewModel.scanState.collectAsState()
     val resume by viewModel.resumeSession.collectAsState()
     val pauseOnDisconnect by viewModel.pauseOnDisconnect.collectAsState()
     val folders by viewModel.folders.collectAsState()
@@ -212,6 +223,72 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.labelSmall,
                             color = glass.textSecondary
                         )
+                    }
+                }
+            }
+
+            if (scanState is ScanState.Scanning) {
+                item {
+                    val scanning = scanState as ScanState.Scanning
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .glassModifier(18.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            "Analizando biblioteca · ${scanning.filesProcessed}/${scanning.filesFound}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = glass.textPrimary
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "${scanning.added} nuevas · ${scanning.updated} actualizadas · " +
+                                "${scanning.unchanged} sin cambios · ${scanning.removed} eliminadas",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = glass.textSecondary
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        LinearProgressIndicator(
+                            progress = {
+                                if (scanning.filesFound > 0) {
+                                    (scanning.filesProcessed.toFloat() / scanning.filesFound).coerceIn(0f, 1f)
+                                } else 0f
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = glass.accent,
+                            trackColor = glass.textSecondary.copy(alpha = 0.2f)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextButton(onClick = viewModel::cancelScan) {
+                            Text("Cancelar análisis", color = glass.accent)
+                        }
+                    }
+                }
+            } else if (scanState is ScanState.Completed) {
+                val done = scanState as ScanState.Completed
+                if (done.durationMs > 0 || done.cancelled) {
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .glassModifier(18.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            Text(
+                                if (done.cancelled) "Análisis cancelado" else "Análisis completado en ${done.durationMs / 1000} s",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = glass.textPrimary
+                            )
+                            Text(
+                                "${done.added} añadidas · ${done.updated} actualizadas · " +
+                                    "${done.removed} eliminadas · ${done.unchanged} sin cambios",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = glass.textSecondary
+                            )
+                        }
                     }
                 }
             }
@@ -332,6 +409,65 @@ fun SettingsScreen(
                         title = "Efectos de audio",
                         subtitle = "Ecualizador del dispositivo y presets",
                         onClick = { navController.navigate(Routes.EFFECTS) }
+                    )
+                }
+            }
+
+            item { SettingsSectionTitle("DJ virtual") }
+            item {
+                SettingsGroup {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.AutoAwesome,
+                        title = "DJ virtual inteligente",
+                        subtitle = if (djEnabled) {
+                            djStatus ?: "Mezclas automáticas con BPM, tonalidad y estructura"
+                        } else {
+                            "Mezclas automáticas con BPM, tonalidad y estructura"
+                        },
+                        checked = djEnabled,
+                        onChecked = viewModel::setDjEnabled
+                    )
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Mezclas enérgicas",
+                        subtitle = "Desactivado: transiciones suaves y progresivas · Activado: más cortas y directas",
+                        checked = djStyle == 1,
+                        onChecked = { viewModel.setDjStyle(if (it) 1 else 0) }
+                    )
+                    SettingsSliderRow(
+                        icon = Icons.Default.Timer,
+                        title = "Duración de la transición",
+                        value = djTransitionMs / 1000f,
+                        valueLabel = "${djTransitionMs / 1000} s",
+                        valueRange = 2f..16f,
+                        onChange = { viewModel.setDjTransitionMs((it * 1000f).roundToInt()) }
+                    )
+                    SettingsSliderRow(
+                        icon = Icons.Default.Tune,
+                        title = "Intensidad de la mezcla",
+                        value = djIntensity,
+                        valueLabel = "${(djIntensity * 100).roundToInt()} %",
+                        onChange = viewModel::setDjIntensity
+                    )
+                    SettingsSwitchRow(
+                        icon = Icons.Default.GraphicEq,
+                        title = "Efectos de transición",
+                        subtitle = "Risers, barridos de ruido e impactos suaves sintetizados; solo cuando encajan",
+                        checked = djEffectsEnabled,
+                        onChecked = viewModel::setDjEffectsEnabled
+                    )
+                    SettingsSliderRow(
+                        icon = Icons.Default.AutoAwesome,
+                        title = "Frecuencia de efectos",
+                        value = djEffectFrequency,
+                        valueLabel = "${(djEffectFrequency * 100).roundToInt()} %",
+                        onChange = viewModel::setDjEffectFrequency
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Default.Refresh,
+                        title = "Borrar análisis musical",
+                        subtitle = "El DJ volverá a calcular BPM, tonalidad y estructura bajo demanda",
+                        onClick = viewModel::clearDjAnalysis
                     )
                 }
             }
@@ -638,6 +774,7 @@ private fun SettingsSliderRow(
     title: String,
     value: Float,
     valueLabel: String,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     onChange: (Float) -> Unit
 ) {
     val glass = LocalGlass.current
@@ -659,9 +796,10 @@ private fun SettingsSliderRow(
             Text(valueLabel, style = MaterialTheme.typography.labelMedium, color = glass.textSecondary)
         }
         Slider(
-            value = localValue,
+            value = localValue.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = { localValue = it },
             onValueChangeFinished = { onChange(localValue) },
+            valueRange = valueRange,
             colors = SliderDefaults.colors(
                 thumbColor = glass.accent,
                 activeTrackColor = glass.accent,

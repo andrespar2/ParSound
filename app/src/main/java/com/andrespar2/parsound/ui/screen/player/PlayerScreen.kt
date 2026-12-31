@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -126,6 +127,7 @@ fun PlayerScreen(
     val volume by viewModel.volume.collectAsState()
     val lyrics by viewModel.lyrics.collectAsState()
     val playbackError by viewModel.error.collectAsState()
+    val djEnabled by viewModel.djEnabled.collectAsState()
     val glass = LocalGlass.current
     var showOptions by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
@@ -188,6 +190,12 @@ fun PlayerScreen(
                             color = glass.textPrimary
                         )
                     }
+                    GlassIconButton(
+                        Icons.Default.AutoAwesome,
+                        if (djEnabled) "Desactivar DJ virtual" else "Activar DJ virtual",
+                        tint = if (djEnabled) glass.accent else glass.textSecondary
+                    ) { viewModel.toggleDj() }
+                    Spacer(Modifier.width(6.dp))
                     GlassIconButton(Icons.Default.MoreVert, "Más opciones") {
                         showOptions = true
                     }
