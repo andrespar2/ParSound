@@ -22,6 +22,21 @@ Sin anuncios. Sin cuentas. Sin seguimiento. Sin subir tu música a ningún sitio
   multimedia, pantalla de bloqueo, auriculares Bluetooth y botones multimedia.
 - **Crossfade real y configurable** (desactivado, 1–12 s o valor personalizado).
   Usa dos motores ExoPlayer coordinados para solapar el audio sin cortes.
+- **DJ virtual inteligente**: analiza localmente BPM, fase de beat, tonalidad
+  (rueda Camelot), energía, intro/outro y puntos de mezcla; elige entre las
+  próximas canciones la que mejor encaja, sincroniza tempo con ajustes suaves
+  (±6,5 %), alinea compases, aplica intercambio progresivo de graves/agudos con
+  el ecualizador del dispositivo y añade efectos de transición sintetizados
+  (risers, barridos de ruido, impactos y filtros) de forma ocasional. Se activa
+  y desactiva desde el reproductor o desde Ajustes → DJ virtual, donde también
+  se ajustan duración, intensidad, estilo, efectos y frecuencia.
+- **Escaneo incremental**: compara fecha, tamaño y metadatos de cada archivo
+  con la base de datos; solo analiza canciones nuevas o modificadas, detecta
+  eliminadas y movidas, conserva listas e historial y muestra cuántas se
+  añadieron, actualizaron, eliminaron o quedaron sin cambios.
+- **Portadas persistentes**: las carátulas extraídas se guardan en el
+  almacenamiento privado de la app (no en caché volátil), se recuperan
+  automáticamente si faltan y sobreviven a cierres y reinicios sin reescanear.
 - **Liquid Glass adaptativo** con paleta extraída de la portada, fondos
   dinámicos, superficies translúcidas, reflejos y transiciones animadas.
 - **Tema claro, oscuro, AMOLED**, colores automáticos, intensidad de desenfoque,
@@ -32,9 +47,17 @@ Sin anuncios. Sin cuentas. Sin seguimiento. Sin subir tu música a ningún sitio
   vista previa de la letra debajo cuando hay espacio.
 - **Barra de reproducción propia** con progreso en tiempo real, arrastre y toque
   para saltar a cualquier punto de la canción.
-- **Letras locales**: archivos LRC junto a la canción y letras incrustadas en
-  etiquetas de FLAC, MP3, OGG, M4A y WAV. Sincronización, resaltado de la línea
-  actual, desplazamiento automático y vuelta a la posición actual.
+- **Letras locales limpias**: archivos LRC junto a la canción y letras incrustadas
+  en etiquetas de FLAC, MP3, OGG, M4A y WAV. Las marcas de tiempo y metadatos
+  LRC se eliminan de la presentación sin perder la sincronización ni el texto
+  original. Resaltado de la línea actual, desplazamiento automático y vuelta a
+  la posición actual.
+- **Cola arrastrable**: mantén pulsada el asa de una canción para reordenarla
+  con arrastre y animación, además de los botones existentes, sin perder la
+  pista que está sonando.
+- **Aleatorio corregido**: al activar o usar el modo aleatorio la primera
+  canción también se elige al azar, sin repetir la actual ni alterar el orden
+  al seleccionar una canción concreta.
 - **Recuperación de letras** al reproducir y desde
   **Ajustes → Biblioteca → Buscar letras en los archivos** para toda la biblioteca.
 - **Crossfade real** que se aplica al final de cada pista y también al cambiar
